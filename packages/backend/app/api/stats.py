@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from .platforms import list_platforms_payload
 from ..platforms.registry import registry
 from ..token_manager import token_manager
 
@@ -35,5 +36,5 @@ async def get_stats(platform: str = ""):
         "token_count": total_tokens,
         "active_token_count": active_count,
         "running": running,
-        "platforms": registry.list_platforms(),
+        "platforms": list_platforms_payload(),
     }

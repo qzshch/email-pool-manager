@@ -11,6 +11,8 @@ import string
 from datetime import datetime, timezone
 from typing import Optional
 
+from sqlalchemy import func
+
 from .config import get_config
 from .database import EmailPoolItem, db
 from .email_utils.corekiln import corekiln_list_messages, corekiln_register_address
@@ -49,6 +51,17 @@ def _parse_iso_utc(value) -> Optional[datetime]:
 
 def get_task_status() -> dict:
     return dict(_task_state)
+
+
+def provider_counts() -> dict[str, int]:
+    """各 provider 在邮箱池中的数量（平台列表/侧栏数量展示用）。"""
+    with db.get_session() as session:
+        rows = (
+            session.query(EmailPoolItem.provider, func.count(EmailPoolItem.id))
+            .group_by(EmailPoolItem.provider)
+            .all()
+        )
+    return {str(provider): int(count) for provider, count in rows}
 
 
 def _insert_item(

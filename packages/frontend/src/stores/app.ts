@@ -19,6 +19,7 @@ export interface PlatformInfo {
   success_count: number
   fail_count: number
   total_count: number
+  pool_count?: number
   current_round: number
   total_rounds: number
   concurrency?: number

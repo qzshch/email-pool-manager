@@ -178,8 +178,9 @@
               <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
             </span>
             <span class="text-xs font-mono px-2 py-0.5 rounded-md transition-colors"
+                  :title="p.pool_count != null ? '邮箱池内数量' : '任务统计'"
                   :class="store.currentPlatform === p.id ? 'bg-indigo-500/20 text-indigo-300' : 'bg-slate-800 text-slate-500 group-hover:bg-slate-700 group-hover:text-slate-400'">
-              {{ p.total_count }}
+              {{ platformCount(p) }}
             </span>
           </div>
         </button>
@@ -224,6 +225,10 @@ const taskMode = ref<'parallel' | 'pipeline'>('parallel')
 const taskIntervalMin = ref(0)
 const taskIntervalMax = ref(0)
 const showConfig = ref(false)
+
+function platformCount(p: any) {
+  return p.pool_count != null ? p.pool_count : p.total_count
+}
 
 const currentEngine = computed(() =>
   store.platforms.find(p => p.id === store.currentPlatform)

@@ -409,6 +409,7 @@ function refreshAll() {
   fetchEmails()
   fetchStats()
   fetchTaskStatus()
+  store.fetchPlatforms()
 }
 
 async function onBatchCreate() {
