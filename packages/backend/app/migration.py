@@ -26,6 +26,7 @@ def check_and_migrate():
 
     with db.get_session() as session:
         _add_column_if_missing(session, "tokens", "synced_to_newapi", "BOOLEAN DEFAULT 0")
+        _add_column_if_missing(session, "email_pool", "last_message_at", "DATETIME")
 
     with db.get_session() as session:
         count = session.query(Token).count()

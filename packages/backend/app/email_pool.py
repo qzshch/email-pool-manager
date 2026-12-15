@@ -8,7 +8,7 @@
 import asyncio
 import random
 import string
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from .config import get_config
@@ -32,6 +32,19 @@ _task_state = {"running": False, "kind": "", "done": 0, "total": 0, "success": 0
 _scheduler_task: Optional[asyncio.Task] = None
 # 全局建号串行锁：mail.tm 创建接口有节流，平台任务与池任务不能并发建号
 _create_lock = asyncio.Lock()
+
+
+def _parse_iso_utc(value) -> Optional[datetime]:
+    """Worker 返回的 ISO 8601（带 Z）→ UTC naive datetime。"""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except Exception:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
 
 
 def get_task_status() -> dict:
@@ -163,25 +176,34 @@ async def batch_create(provider: str, count: int, purpose: str = "") -> dict:
 
 
 async def _check_item(provider: str, address: str, password: str, token: str,
-                      imap_host: str, imap_port: int, cfg: dict) -> tuple[bool, str, Optional[str]]:
+                      imap_host: str, imap_port: int, cfg: dict) -> tuple[bool, str, Optional[str], Optional[datetime]]:
     if provider == "mail_tm":
-        return await check_mailtm_alive(cfg.get("mailtm_base_url", MAILTM_DEFAULT_BASE_URL), address, password)
+        ok, detail, new_token = await check_mailtm_alive(
+            cfg.get("mailtm_base_url", MAILTM_DEFAULT_BASE_URL), address, password
+        )
+        return ok, detail, new_token, None
     if provider == "tempmail_lol":
-        return await check_tempmail_alive(cfg.get("tempmail_base_url", TEMPMAIL_DEFAULT_BASE_URL), token)
+        ok, detail, new_token = await check_tempmail_alive(
+            cfg.get("tempmail_base_url", TEMPMAIL_DEFAULT_BASE_URL), token
+        )
+        return ok, detail, new_token, None
     if provider == "imap":
-        return check_imap_alive(imap_host, imap_port or 993, address, password)
+        ok, detail, new_token = check_imap_alive(imap_host, imap_port or 993, address, password)
+        return ok, detail, new_token, None
     if provider == "corekiln":
         base_url = str(cfg.get("corekiln_base_url") or "").strip()
         api_token = str(cfg.get("corekiln_api_token") or "").strip()
         ok, items, detail = await corekiln_list_messages(base_url, api_token, address, limit=1)
         if ok:
-            has_mail = "有历史邮件" if items else "暂无邮件"
-            return True, f"worker API 可达（{has_mail}）", None
-        return False, f"worker 不可达: {detail}", None
-    return False, f"未知 provider: {provider}", None
+            last_at = _parse_iso_utc(items[0].get("received_at")) if items else None
+            return True, "worker API 可达", None, last_at
+        return False, f"worker 不可达: {detail}", None, None
+    return False, f"未知 provider: {provider}", None, None
 
 
-def _update_check_result(item_id: int, alive: bool, detail: str, new_token: Optional[str]) -> None:
+def _update_check_result(item_id: int, alive: bool, detail: str, new_token: Optional[str],
+                         last_message_at: Optional[datetime] = None,
+                         touch_last_message: bool = False) -> None:
     with db.get_session() as session:
         item = session.get(EmailPoolItem, item_id)
         if not item:
@@ -189,6 +211,8 @@ def _update_check_result(item_id: int, alive: bool, detail: str, new_token: Opti
         item.status = "active" if alive else "dead"
         item.status_detail = (detail or "")[:250]
         item.last_checked_at = datetime.utcnow()
+        if touch_last_message:
+            item.last_message_at = last_message_at
         if new_token:
             item.token = new_token
 
@@ -202,8 +226,9 @@ async def check_single(item_id: int) -> dict:
         provider, address = item.provider, item.address
         password, token = item.password or "", item.token or ""
         imap_host, imap_port = item.imap_host or "", item.imap_port or 993
-    alive, detail, new_token = await _check_item(provider, address, password, token, imap_host, imap_port, cfg)
-    _update_check_result(item_id, alive, detail, new_token)
+    alive, detail, new_token, last_at = await _check_item(provider, address, password, token, imap_host, imap_port, cfg)
+    _update_check_result(item_id, alive, detail, new_token, last_at,
+                         touch_last_message=(alive and provider == "corekiln"))
     log.info(f"[EMAILPOOL] 单条探活 {address}: {'存活' if alive else '死亡'} ({detail})")
     return {"ok": True, "id": item_id, "alive": alive, "detail": detail}
 
@@ -227,8 +252,11 @@ async def check_all() -> dict:
     log.info(f"[EMAILPOOL] 全量探活开始: {total} 条")
     try:
         for item_id, provider, address, password, token, imap_host, imap_port in targets:
-            alive, detail, new_token = await _check_item(provider, address, password, token, imap_host, imap_port, cfg)
-            _update_check_result(item_id, alive, detail, new_token)
+            alive, detail, new_token, last_at = await _check_item(
+                provider, address, password, token, imap_host, imap_port, cfg
+            )
+            _update_check_result(item_id, alive, detail, new_token, last_at,
+                                 touch_last_message=(alive and provider == "corekiln"))
             _task_state["done"] += 1
             _task_state["success" if alive else "fail"] += 1
         target = int(cfg.get("email_pool_target_size", 0) or 0)

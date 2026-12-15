@@ -1,9 +1,15 @@
 from datetime import datetime
+from typing import Optional
 
 from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String, Text
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
+
+
+def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
+    """UTC naive datetime → 带 Z 的 ISO 8601，浏览器 new Date() 会按 UTC 解析再转本地时区。"""
+    return dt.isoformat() + "Z" if dt else None
 
 
 class Token(Base):
@@ -169,6 +175,7 @@ class EmailPoolItem(Base):
     status_detail = Column(String(256), default="")
     purpose = Column(String(128), default="")
     last_checked_at = Column(DateTime, nullable=True)
+    last_message_at = Column(DateTime, nullable=True)  # corekiln：最后一封邮件时间（UTC）
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -186,9 +193,10 @@ class EmailPoolItem(Base):
             "status": self.status,
             "status_detail": self.status_detail,
             "purpose": self.purpose,
-            "last_checked_at": self.last_checked_at.isoformat() if self.last_checked_at else None,
-            "created_at": self.created_at.isoformat() if self.created_at else None,
-            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+            "last_checked_at": _iso_utc(self.last_checked_at),
+            "last_message_at": _iso_utc(self.last_message_at),
+            "created_at": _iso_utc(self.created_at),
+            "updated_at": _iso_utc(self.updated_at),
         }
         if include_secret:
             result["password"] = self.password

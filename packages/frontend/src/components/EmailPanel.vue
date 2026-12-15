@@ -121,7 +121,9 @@
         <el-table-column label="邮箱" min-width="200">
           <template #default="{ row }">
             <div class="text-xs text-slate-200 truncate">{{ row.address }}</div>
-            <div class="text-[10px] text-slate-500 truncate">{{ row.status_detail || '-' }}</div>
+            <div class="text-[10px] text-slate-500 truncate" :title="row.last_message_at ? fullTime(row.last_message_at) : ''">
+              {{ row.status_detail || '-' }}<template v-if="lastMailLabel(row)"> · {{ lastMailLabel(row) }}</template>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="类型" width="90">
@@ -352,7 +354,20 @@ function statusClass(s: string) {
 }
 function shortTime(v?: string | null) {
   if (!v) return '-'
-  return v.replace('T', ' ').slice(5, 16)
+  const d = new Date(v)
+  if (Number.isNaN(d.getTime())) return String(v).replace('T', ' ').slice(5, 16)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+function fullTime(v?: string | null) {
+  if (!v) return '-'
+  const d = new Date(v)
+  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString()
+}
+function lastMailLabel(row: any) {
+  if (row?.provider !== 'corekiln') return ''
+  if (row.status === 'dead') return '探活失败'
+  return row.last_message_at ? `最后一封 ${shortTime(row.last_message_at)}` : '没有任何邮件'
 }
 
 async function fetchEmails() {
