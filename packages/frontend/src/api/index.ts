@@ -114,6 +114,7 @@ export const emailApi = {
     provider?: string
     status?: string
     search?: string
+    domain?: string
     page?: number
     page_size?: number
     include_secret?: boolean
@@ -127,8 +128,8 @@ export const emailApi = {
     imap_port?: number
     purpose?: string
   }) => api.post('/emails', data, { timeout: 30000 }),
-  batchCreate: (provider: string, count: number, purpose = '') =>
-    api.post('/emails/batch-create', { provider, count, purpose }, { timeout: 30000 }),
+  batchCreate: (provider: string, count: number, purpose = '', domain = '') =>
+    api.post('/emails/batch-create', { provider, count, purpose, domain }, { timeout: 30000 }),
   taskStatus: () => api.get('/emails/task-status'),
   check: (id: number) => api.post('/emails/check', { id }, { timeout: 60000 }),
   checkAll: () => api.post('/emails/check-all', null, { timeout: 30000 }),

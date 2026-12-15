@@ -8,7 +8,7 @@
         <span class="text-rose-400">死亡 <b>{{ stats.dead }}</b></span>
         <span class="text-amber-400">待检 <b>{{ stats.unknown }}</b></span>
         <span class="ml-auto text-[10px] text-slate-500">
-          mail.tm {{ stats.by_provider?.mail_tm || 0 }} · tempmail {{ stats.by_provider?.tempmail_lol || 0 }} · imap {{ stats.by_provider?.imap || 0 }}
+          mail.tm {{ stats.by_provider?.mail_tm || 0 }} · tempmail {{ stats.by_provider?.tempmail_lol || 0 }} · 自有域名 {{ stats.by_provider?.corekiln || 0 }} · imap {{ stats.by_provider?.imap || 0 }}
         </span>
         <button
           class="text-slate-400 hover:text-indigo-400"
@@ -20,21 +20,36 @@
       </div>
     </div>
 
-    <!-- 工具行 -->
+    <!-- 生成邮箱 -->
     <div class="px-4 pb-2 space-y-2 shrink-0">
-      <div class="flex gap-2 items-center">
+      <div class="rounded-lg border border-indigo-500/30 bg-indigo-500/5 px-3 py-2.5 flex flex-wrap gap-2 items-center text-xs text-slate-300">
+        <span class="flex items-center gap-1.5 text-indigo-300 font-medium">
+          <el-icon><Promotion /></el-icon>
+          生成邮箱
+        </span>
         <el-select v-model="createProvider" class="!w-32" size="small">
           <el-option label="Mail.tm" value="mail_tm" />
           <el-option label="Tempmail.lol" value="tempmail_lol" />
-          <el-option label="Corekiln" value="corekiln" />
+          <el-option label="自有域名" value="corekiln" />
         </el-select>
+        <el-select
+          v-if="createProvider === 'corekiln'"
+          v-model="createDomain"
+          class="!w-48"
+          size="small"
+          placeholder="选择域名"
+        >
+          <el-option v-for="d in domainOptions" :key="d" :label="d" :value="d" />
+        </el-select>
+        <span class="text-slate-500">数量</span>
         <el-input-number v-model="createCount" :min="1" :max="50" size="small" class="!w-24" controls-position="right" />
+        <el-input v-model="createPurpose" size="small" class="!w-40" placeholder="用途备注（可选）" />
         <button
           class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors disabled:opacity-50"
           :disabled="taskRunning"
           @click="onBatchCreate"
         >
-          批量创建
+          生成邮箱
         </button>
         <button
           class="px-3 py-1.5 rounded-lg border border-slate-600/80 text-slate-300 hover:text-white hover:bg-slate-800 text-xs font-medium transition-colors disabled:opacity-50"
@@ -56,6 +71,7 @@
           导出
         </button>
       </div>
+      <!-- 筛选 -->
       <div class="flex gap-2 items-center">
         <el-input
           v-model="search"
@@ -73,8 +89,11 @@
         <el-select v-model="providerFilter" size="small" class="!w-32" clearable placeholder="类型">
           <el-option label="Mail.tm" value="mail_tm" />
           <el-option label="Tempmail.lol" value="tempmail_lol" />
-          <el-option label="Corekiln" value="corekiln" />
+          <el-option label="自有域名" value="corekiln" />
           <el-option label="IMAP" value="imap" />
+        </el-select>
+        <el-select v-model="domainFilter" size="small" class="!w-44" clearable placeholder="域名">
+          <el-option v-for="d in allDomainOptions" :key="d" :label="d" :value="d" />
         </el-select>
         <span v-if="taskRunning" class="text-[10px] text-amber-400 ml-auto">
           {{ taskStatus.kind === 'batch_create' ? '批量创建中' : '探活中' }} {{ taskStatus.done }}/{{ taskStatus.total }}
@@ -103,9 +122,41 @@
       </div>
       <div class="rounded-lg border border-slate-800/60 bg-slate-900/20 px-3 py-2 mt-2 flex flex-wrap gap-2 items-center text-xs text-slate-400">
         <span class="text-[10px] uppercase tracking-wider text-slate-500">自有域名</span>
-        <el-input v-model="poolCfg.corekilnDomain" size="small" class="!w-40" placeholder="corekiln.com" />
-        <el-input v-model="poolCfg.corekilnBaseUrl" size="small" class="!w-56" placeholder="https://email-api.corekiln.com" />
-        <el-input v-model="poolCfg.corekilnApiToken" size="small" class="!w-44" type="password" show-password placeholder="Worker Token" />
+        <span class="text-[10px] text-slate-500">默认 API</span>
+        <el-input v-model="poolCfg.legacyBaseUrl" size="small" class="!w-52" placeholder="https://email-api.corekiln.com" />
+        <span class="text-[10px] text-slate-500">默认 Token</span>
+        <el-input v-model="poolCfg.legacyApiToken" size="small" class="!w-40" type="password" show-password placeholder="Worker Token" />
+      </div>
+      <div class="rounded-lg border border-slate-800/60 bg-slate-900/20 px-3 py-2 mt-2 text-xs text-slate-400">
+        <div
+          v-for="(item, idx) in domainRows"
+          :key="idx"
+          class="flex flex-wrap gap-2 items-center mb-2"
+        >
+          <el-input v-model="item.domain" size="small" class="!w-44" placeholder="example.com" />
+          <el-input v-model="item.base_url" size="small" class="!w-52" placeholder="API 地址（留空=默认）" />
+          <el-input v-model="item.api_token" size="small" class="!w-44" type="password" show-password placeholder="Token（留空=默认）" />
+          <button
+            class="px-2 py-1 rounded border border-slate-700 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 text-[11px]"
+            @click="removeDomain(idx)"
+          >
+            删除
+          </button>
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            class="px-2.5 py-1 rounded border border-slate-600/80 text-slate-300 hover:text-white hover:bg-slate-800 text-[11px]"
+            @click="addDomain"
+          >
+            + 添加域名
+          </button>
+          <span v-if="!domainRows.length" class="text-[10px] text-slate-500">
+            还没有自有域名，点击「+ 添加域名」后保存
+          </span>
+        </div>
+        <div class="text-[10px] text-slate-500 mt-1.5 leading-relaxed">
+          新域名接入：① Cloudflare 添加该域名（NS 指向 Cloudflare）；② Email Routing 开启，Catch-all 转发到邮箱 Worker（email-pool-worker）；③ 在此添加域名并保存即可生成该域名邮箱。API 地址 / Token 留空则复用默认值。
+        </div>
       </div>
     </div>
 
@@ -129,6 +180,11 @@
         <el-table-column label="类型" width="90">
           <template #default="{ row }">
             <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">{{ providerLabel(row.provider) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="域名" width="150">
+          <template #default="{ row }">
+            <span class="text-[10px] text-slate-400">{{ addressDomain(row.address) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="70">
@@ -239,7 +295,7 @@
     </el-dialog>
 
     <!-- 查看邮件对话框 -->
-    <el-dialog v-model="msgDialogVisible" :title="`邮件 - ${msgAddress}`" width="640px" append-to-body>
+    <el-dialog v-model="msgDialogVisible" :title="`邮件 - ${msgAddress}`" width="760px" append-to-body>
       <div v-if="msgLoading" class="text-xs text-slate-400 py-4 text-center">加载中...</div>
       <div v-else-if="!messages.length" class="text-xs text-slate-500 py-4 text-center">暂无邮件</div>
       <div v-else class="space-y-2 max-h-[60vh] overflow-y-auto">
@@ -272,7 +328,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, Delete, Edit, Message, Refresh, Search } from '@element-plus/icons-vue'
+import { CircleCheck, Delete, Edit, Message, Promotion, Refresh, Search } from '@element-plus/icons-vue'
 import { emailApi, configApi } from '../api'
 import { useAppStore } from '../stores/app'
 
@@ -285,6 +341,7 @@ const pageSize = ref(50)
 const search = ref('')
 const statusFilter = ref('')
 const providerFilter = ref('')
+const domainFilter = ref('')
 
 const stats = ref<any>({ total: 0, active: 0, dead: 0, unknown: 0, by_provider: {} })
 const taskStatus = ref<any>({ running: false, kind: '', done: 0, total: 0, success: 0, fail: 0 })
@@ -292,14 +349,26 @@ const taskRunning = computed(() => taskStatus.value?.running === true)
 
 const createProvider = ref('mail_tm')
 const createCount = ref(3)
+const createPurpose = ref('')
+const createDomain = ref('')
 
 const poolCfg = reactive({
   checkIntervalHours: 24,
   targetSize: 0,
   autoCapture: true,
-  corekilnDomain: 'corekiln.com',
-  corekilnBaseUrl: '',
-  corekilnApiToken: '',
+  legacyBaseUrl: '',
+  legacyApiToken: '',
+})
+const domainRows = ref<Array<{ domain: string; base_url: string; api_token: string }>>([])
+const domainOptions = computed(() =>
+  domainRows.value
+    .map((d) => d.domain.trim().toLowerCase().replace(/^@/, ''))
+    .filter((d) => !!d)
+)
+const allDomainOptions = computed(() => {
+  const set = new Set<string>(domainOptions.value)
+  for (const d of Object.keys(stats.value?.by_domain || {})) set.add(d)
+  return Array.from(set)
 })
 const savingCfg = ref(false)
 
@@ -340,7 +409,16 @@ const tableHeaderCellStyle = computed(() => ({
 }))
 
 function providerLabel(p: string) {
-  return p === 'mail_tm' ? 'Mail.tm' : p === 'tempmail_lol' ? 'Tempmail' : p === 'corekiln' ? 'Corekiln' : 'IMAP'
+  return p === 'mail_tm' ? 'Mail.tm' : p === 'tempmail_lol' ? 'Tempmail' : p === 'corekiln' ? '自有域名' : 'IMAP'
+}
+function addressDomain(address: string) {
+  return (address || '').split('@')[1] || '-'
+}
+function addDomain() {
+  domainRows.value.push({ domain: '', base_url: '', api_token: '' })
+}
+function removeDomain(idx: number) {
+  domainRows.value.splice(idx, 1)
 }
 function statusLabel(s: string) {
   return s === 'active' ? '存活' : s === 'dead' ? '死亡' : '待检'
@@ -376,6 +454,7 @@ async function fetchEmails() {
       provider: providerFilter.value || undefined,
       status: statusFilter.value || undefined,
       search: search.value || undefined,
+      domain: domainFilter.value || undefined,
       page: page.value,
       page_size: pageSize.value,
     })
@@ -413,12 +492,23 @@ function refreshAll() {
 }
 
 async function onBatchCreate() {
+  if (createProvider.value === 'corekiln') {
+    if (!createDomain.value && domainOptions.value.length) createDomain.value = domainOptions.value[0] ?? ""
+    if (!createDomain.value) {
+      ElMessage.warning('请先在「自有域名」中添加域名')
+      return
+    }
+  }
   try {
-    await emailApi.batchCreate(createProvider.value, createCount.value)
-    ElMessage.success(`批量创建已启动（${createProvider.value} × ${createCount.value}），看实时日志跟踪进度`)
-    fetchTaskStatus()
+    const domain = createProvider.value === 'corekiln' ? createDomain.value : ''
+    const { data } = await emailApi.batchCreate(createProvider.value, createCount.value, createPurpose.value, domain)
+    ElMessage.success(
+      data?.message || `生成完成：${createProvider.value}${domain ? '@' + domain : ''} × ${createCount.value}`
+    )
+    createDomain.value = ''
+    refreshAll()
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail || '批量创建启动失败')
+    ElMessage.error(e?.response?.data?.detail || '生成邮箱失败')
   }
 }
 
@@ -505,9 +595,20 @@ async function loadPoolCfg() {
     poolCfg.checkIntervalHours = data.email_pool_check_interval_hours ?? 24
     poolCfg.targetSize = data.email_pool_target_size ?? 0
     poolCfg.autoCapture = data.email_pool_auto_capture !== false
-    poolCfg.corekilnDomain = data.corekiln_domain || 'corekiln.com'
-    poolCfg.corekilnBaseUrl = data.corekiln_base_url || ''
-    poolCfg.corekilnApiToken = data.corekiln_api_token || ''
+    poolCfg.legacyBaseUrl = data.corekiln_base_url || ''
+    poolCfg.legacyApiToken = data.corekiln_api_token || ''
+    const rows = Array.isArray(data.corekiln_domains)
+      ? data.corekiln_domains.map((d: any) => ({
+          domain: d?.domain || '',
+          base_url: d?.base_url || '',
+          api_token: d?.api_token || '',
+        }))
+      : []
+    if (!rows.length && data.corekiln_domain) {
+      rows.push({ domain: data.corekiln_domain, base_url: data.corekiln_base_url || '', api_token: data.corekiln_api_token || '' })
+    }
+    domainRows.value = rows
+    if (!createDomain.value && domainOptions.value.length) createDomain.value = domainOptions.value[0] ?? ""
   } catch {}
 }
 
@@ -515,15 +616,24 @@ async function savePoolCfg() {
   savingCfg.value = true
   try {
     const { data } = await configApi.get()
+    const cleanDomains = domainRows.value
+      .map((d) => ({
+        domain: (d.domain || '').trim().toLowerCase().replace(/^@/, ''),
+        base_url: (d.base_url || '').trim(),
+        api_token: (d.api_token || '').trim(),
+      }))
+      .filter((d) => !!d.domain)
     await configApi.update({
       ...data,
       email_pool_check_interval_hours: poolCfg.checkIntervalHours,
       email_pool_target_size: poolCfg.targetSize,
       email_pool_auto_capture: poolCfg.autoCapture,
-      corekiln_domain: poolCfg.corekilnDomain,
-      corekiln_base_url: poolCfg.corekilnBaseUrl || null,
-      corekiln_api_token: poolCfg.corekilnApiToken || null,
+      corekiln_base_url: poolCfg.legacyBaseUrl || null,
+      corekiln_api_token: poolCfg.legacyApiToken || null,
+      corekiln_domain: cleanDomains[0]?.domain || 'corekiln.com',
+      corekiln_domains: cleanDomains,
     })
+    domainRows.value = cleanDomains
     ElMessage.success('池设置已保存')
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.detail || '保存失败')
@@ -540,6 +650,7 @@ async function onExport() {
       include_secret: true,
       provider: providerFilter.value || undefined,
       status: statusFilter.value || undefined,
+      domain: domainFilter.value || undefined,
     })
     const blob = new Blob([JSON.stringify(data.items ?? [], null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
@@ -561,7 +672,7 @@ watch(search, () => {
     fetchEmails()
   }, 300)
 })
-watch([statusFilter, providerFilter], () => {
+watch([statusFilter, providerFilter, domainFilter], () => {
   page.value = 1
   fetchEmails()
 })

@@ -23,6 +23,7 @@ class BatchCreateRequest(BaseModel):
     provider: str
     count: int = 1
     purpose: str = ""
+    domain: str = ""
 
 
 class CheckRequest(BaseModel):
@@ -38,6 +39,7 @@ async def list_emails(
     provider: str = "",
     status: str = "",
     search: str = "",
+    domain: str = "",
     page: int = 1,
     page_size: int = 50,
     include_secret: bool = False,
@@ -50,6 +52,10 @@ async def list_emails(
             query = query.filter(EmailPoolItem.status == status)
         if search:
             query = query.filter(EmailPoolItem.address.ilike(f"%{search}%"))
+        if domain:
+            d = domain.strip().lower().lstrip("@")
+            if d:
+                query = query.filter(EmailPoolItem.address.ilike(f"%@{d}"))
         total = query.count()
         items = (
             query.order_by(EmailPoolItem.created_at.desc())
@@ -101,7 +107,7 @@ async def import_email(data: EmailImport):
 
 @router.post("/batch-create")
 async def batch_create(req: BatchCreateRequest):
-    result = await email_pool.batch_create(req.provider, req.count, req.purpose)
+    result = await email_pool.batch_create(req.provider, req.count, req.purpose, req.domain)
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result.get("message", "创建失败"))
     return result
@@ -162,10 +168,21 @@ async def stats_summary():
             provider: session.query(EmailPoolItem).filter(EmailPoolItem.provider == provider).count()
             for provider in email_pool.VALID_PROVIDERS
         }
+        corekiln_addresses = [
+            addr for (addr,) in session.query(EmailPoolItem.address)
+            .filter(EmailPoolItem.provider == "corekiln")
+            .all()
+        ]
+    by_domain: dict[str, int] = {}
+    for addr in corekiln_addresses:
+        d = str(addr or "").rsplit("@", 1)[-1].lower()
+        if d:
+            by_domain[d] = by_domain.get(d, 0) + 1
     return {
         "total": total,
         "active": active,
         "dead": dead,
         "unknown": unknown,
         "by_provider": by_provider,
+        "by_domain": by_domain,
     }

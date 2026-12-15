@@ -109,6 +109,7 @@ class ConfigModel(BaseModel):
     corekiln_base_url: Optional[str] = None
     corekiln_api_token: Optional[str] = None
     corekiln_domain: str = "corekiln.com"
+    corekiln_domains: list[dict] = Field(default_factory=list)
     newapi_base_url: Optional[str] = None
     newapi_token: Optional[str] = None
     newapi_user_id: Optional[str] = None

@@ -64,6 +64,66 @@ def provider_counts() -> dict[str, int]:
     return {str(provider): int(count) for provider, count in rows}
 
 
+def _norm_domain(value: object) -> str:
+    return str(value or "").strip().lower().lstrip("@")
+
+
+def corekiln_domain_entries(cfg: dict) -> list[dict]:
+    """自有域名列表：每项 {domain, base_url, api_token}；base_url/api_token 留空继承全局 corekiln_*。
+
+    兼容旧配置：corekiln_domains 为空时回退 corekiln_domain（corekiln.com）。
+    """
+    default_base = str(cfg.get("corekiln_base_url") or "").strip()
+    default_token = str(cfg.get("corekiln_api_token") or "").strip()
+    entries: list[dict] = []
+    seen: set[str] = set()
+    raw = cfg.get("corekiln_domains")
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            domain = _norm_domain(item.get("domain"))
+            if not domain or domain in seen:
+                continue
+            seen.add(domain)
+            entries.append({
+                "domain": domain,
+                "base_url": str(item.get("base_url") or "").strip() or default_base,
+                "api_token": str(item.get("api_token") or "").strip() or default_token,
+            })
+    if not entries:
+        legacy = _norm_domain(cfg.get("corekiln_domain") or "corekiln.com")
+        if legacy:
+            entries.append({"domain": legacy, "base_url": default_base, "api_token": default_token})
+    return entries
+
+
+def corekiln_entry_for_domain(cfg: dict, domain: str) -> Optional[dict]:
+    domain = _norm_domain(domain)
+    if not domain:
+        return None
+    for entry in corekiln_domain_entries(cfg):
+        if entry["domain"] == domain:
+            return entry
+    return None
+
+
+def corekiln_entry_for_address(cfg: dict, address: str) -> dict:
+    """按邮箱地址域名匹配自有域名配置；找不到时回退第一个域名/全局配置。"""
+    domain = address.rsplit("@", 1)[-1] if "@" in address else ""
+    entry = corekiln_entry_for_domain(cfg, domain)
+    if entry:
+        return entry
+    entries = corekiln_domain_entries(cfg)
+    if entries:
+        return entries[0]
+    return {
+        "domain": _norm_domain(domain),
+        "base_url": str(cfg.get("corekiln_base_url") or "").strip(),
+        "api_token": str(cfg.get("corekiln_api_token") or "").strip(),
+    }
+
+
 def _insert_item(
     provider: str,
     address: str,
@@ -121,7 +181,7 @@ def capture_email(provider: str, address: str, token: str, password: str = "", a
         return False
 
 
-async def create_one(provider: str, purpose: str = "", detail: str = "手动创建") -> dict:
+async def create_one(provider: str, purpose: str = "", detail: str = "手动创建", domain: str = "") -> dict:
     """创建单个邮箱并入池（全局串行，遵守 mail.tm 建号节流）。
 
     返回 {"ok": bool, "address": str|None, "message": str}。
@@ -149,33 +209,44 @@ async def create_one(provider: str, purpose: str = "", detail: str = "手动创�
         return {"ok": True, "address": address, "message": "ok"}
     if provider == "corekiln":
         # 自有域名 catch-all：地址无需远端创建，Worker 仅登记；未登记也能收信
-        domain = str(cfg.get("corekiln_domain", "corekiln.com") or "corekiln.com").strip()
-        base_url = str(cfg.get("corekiln_base_url") or "").strip()
-        api_token = str(cfg.get("corekiln_api_token") or "").strip()
+        domain = _norm_domain(domain)
+        entries = corekiln_domain_entries(cfg)
+        if domain:
+            entry = corekiln_entry_for_domain(cfg, domain)
+            if not entry:
+                return {"ok": False, "address": None, "message": f"域名 {domain} 未配置，请先在「自有域名」中添加"}
+        elif entries:
+            entry = entries[0]
+        else:
+            return {"ok": False, "address": None, "message": "未配置自有域名"}
+        base_url, api_token = entry["base_url"], entry["api_token"]
         if not (base_url and api_token):
-            return {"ok": False, "address": None, "message": "未配置 corekiln_base_url/corekiln_api_token"}
+            return {"ok": False, "address": None, "message": f"域名 {entry['domain']} 未配置 Worker API/token"}
         local = "".join(random.choices(string.ascii_lowercase, k=12)) + str(random.randint(100, 999))
-        address = f"{local}@{domain}"
-        registered, detail = await corekiln_register_address(base_url, api_token, address)
+        address = f"{local}@{entry['domain']}"
+        registered, reg_detail = await corekiln_register_address(base_url, api_token, address)
         _insert_item(
             "corekiln", address, purpose=purpose,
-            detail=f"corekiln catch-all · {detail}",
+            detail=f"{entry['domain']} · {reg_detail}",
         )
-        return {"ok": True, "address": address, "message": "ok" if registered else f"登记失败({detail})，catch-all 仍可收信"}
+        return {"ok": True, "address": address, "message": "ok" if registered else f"登记失败({reg_detail})，catch-all 仍可收信"}
     return {"ok": False, "address": None, "message": f"不支持的 provider: {provider}"}
 
 
-async def batch_create(provider: str, count: int, purpose: str = "") -> dict:
+async def batch_create(provider: str, count: int, purpose: str = "", domain: str = "") -> dict:
     if provider not in ("mail_tm", "tempmail_lol", "corekiln"):
         return {"ok": False, "message": "provider 仅支持 mail_tm / tempmail_lol / corekiln（IMAP 邮箱请用手动导入）"}
+    domain = _norm_domain(domain)
+    if provider == "corekiln" and domain and not corekiln_entry_for_domain(get_config(), domain):
+        return {"ok": False, "message": f"域名 {domain} 未配置，请先在「自有域名」中添加"}
     count = max(1, min(int(count or 0), MAX_BATCH_CREATE))
     if _task_state["running"]:
         return {"ok": False, "message": "已有池任务在执行，请稍后再试"}
     _task_state.update(running=True, kind="batch_create", done=0, total=count, success=0, fail=0)
-    log.info(f"[EMAILPOOL] 批量创建开始: provider={provider} count={count}")
+    log.info(f"[EMAILPOOL] 批量创建开始: provider={provider} count={count}" + (f" domain={domain}" if domain else ""))
     try:
         for i in range(count):
-            result = await create_one(provider, purpose=purpose, detail="池批量创建")
+            result = await create_one(provider, purpose=purpose, detail="池批量创建", domain=domain)
             if result["ok"]:
                 _task_state["success"] += 1
                 log.success(f"[EMAILPOOL] 进度 {i + 1}/{count}: {result['address']}")
@@ -204,8 +275,8 @@ async def _check_item(provider: str, address: str, password: str, token: str,
         ok, detail, new_token = check_imap_alive(imap_host, imap_port or 993, address, password)
         return ok, detail, new_token, None
     if provider == "corekiln":
-        base_url = str(cfg.get("corekiln_base_url") or "").strip()
-        api_token = str(cfg.get("corekiln_api_token") or "").strip()
+        entry = corekiln_entry_for_address(cfg, address)
+        base_url, api_token = entry["base_url"], entry["api_token"]
         ok, items, detail = await corekiln_list_messages(base_url, api_token, address, limit=1)
         if ok:
             last_at = _parse_iso_utc(items[0].get("received_at")) if items else None
@@ -329,11 +400,9 @@ async def get_messages(item_id: int, limit: int = 20) -> dict:
         if item.provider != "corekiln":
             return {"ok": False, "items": [], "message": "仅 corekiln 邮箱支持在线查看邮件"}
         address = item.address
+    entry = corekiln_entry_for_address(cfg, address)
     ok, items, detail = await corekiln_list_messages(
-        str(cfg.get("corekiln_base_url") or ""),
-        str(cfg.get("corekiln_api_token") or ""),
-        address,
-        limit=limit,
+        entry["base_url"], entry["api_token"], address, limit=limit
     )
     return {"ok": ok, "items": items or [], "message": detail}
 
