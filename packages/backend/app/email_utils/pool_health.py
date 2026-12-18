@@ -10,7 +10,7 @@ import httpx
 from imap_tools import MailBox
 
 from ..log_manager import log_manager as log
-from .mailtm import MAILTM_DEFAULT_BASE_URL, mailtm_login
+from .mailtm import MAILTM_DEFAULT_BASE_URL, mailtm_login_checked
 
 
 async def check_mailtm_alive(
@@ -23,9 +23,14 @@ async def check_mailtm_alive(
         return False, "缺少 address/password", None
     domain = address.rsplit("@", 1)[-1].lower()
 
-    token = await mailtm_login(base_url or MAILTM_DEFAULT_BASE_URL, address, password)
+    token, login_err = await mailtm_login_checked(base_url or MAILTM_DEFAULT_BASE_URL, address, password)
     if not token:
-        return False, "登录失败（账号可能已删除或被禁用）", None
+        if login_err and login_err.startswith("异常:"):
+            return False, f"网络异常（未判死）: {login_err}", None
+        detail = "登录失败（账号可能已删除或被禁用）"
+        if login_err:
+            detail += f" · {login_err}"
+        return False, detail, None
 
     try:
         async with httpx.AsyncClient(timeout=15) as client:
@@ -69,7 +74,7 @@ async def check_tempmail_alive(
             return False, f"inbox 已过期/失效（HTTP {response.status_code}）", None
         return False, f"HTTP {response.status_code}", None
     except Exception as e:
-        return False, f"异常: {e}", None
+        return False, f"异常: {type(e).__name__}: {e}", None
 
 
 def check_imap_alive(
@@ -87,4 +92,4 @@ def check_imap_alive(
             pass
         return True, "alive", None
     except Exception as e:
-        return False, f"登录失败: {e}", None
+        return False, f"登录失败: {type(e).__name__}: {e}", None

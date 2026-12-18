@@ -96,7 +96,7 @@ async def create_mailtm_account(
                 return None, None, None, None
             account_id = str((response.json() or {}).get("id", "")).strip()
 
-            token = await _mailtm_token_request(client, base_url, address, password)
+            token, _token_err = await _mailtm_token_request(client, base_url, address, password)
             if not token:
                 return None, None, None, None
             log.success(f"[MAILTM] 创建邮箱成功: {address}")
@@ -106,7 +106,13 @@ async def create_mailtm_account(
         return None, None, None, None
 
 
-async def _mailtm_token_request(client: "httpx.AsyncClient", base_url: str, address: str, password: str) -> Optional[str]:
+async def _mailtm_token_request(
+    client: "httpx.AsyncClient", base_url: str, address: str, password: str
+) -> tuple[Optional[str], Optional[str]]:
+    """返回 (token, error)；成功时 error 为 None。
+
+    error 以 "异常:" 开头表示网络/传输层失败；其余为业务失败（HTTP 状态/token 缺失）。
+    """
     try:
         response = await client.post(
             f"{base_url.rstrip('/')}/token",
@@ -118,15 +124,15 @@ async def _mailtm_token_request(client: "httpx.AsyncClient", base_url: str, addr
         )
         if response.status_code != 200:
             log.error(f"[MAILTM] 获取收信 token 失败: HTTP {response.status_code}")
-            return None
+            return None, f"HTTP {response.status_code}"
         token = str((response.json() or {}).get("token", "")).strip()
         if not token:
             log.error("[MAILTM] 收信 token 缺失")
-            return None
-        return token
+            return None, "token 缺失"
+        return token, None
     except Exception as e:
         log.exception("[MAILTM] token 请求异常", e)
-        return None
+        return None, f"异常: {type(e).__name__}: {e}"
 
 
 async def mailtm_login(
@@ -136,12 +142,23 @@ async def mailtm_login(
     timeout: int = 30,
 ) -> Optional[str]:
     """用地址+密码换取收信 token（探活即重登，兼做保活）。失败返回 None。"""
+    token, _err = await mailtm_login_checked(base_url, address, password, timeout=timeout)
+    return token
+
+
+async def mailtm_login_checked(
+    base_url: str,
+    address: str,
+    password: str,
+    timeout: int = 30,
+) -> tuple[Optional[str], Optional[str]]:
+    """返回 (token, error)；error 以 "异常:" 开头表示网络/传输层失败。"""
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             return await _mailtm_token_request(client, base_url, address, password)
     except Exception as e:
         log.exception("[MAILTM] 登录异常", e)
-        return None
+        return None, f"异常: {type(e).__name__}: {e}"
 
 
 async def mailtm_delete_account(
@@ -173,7 +190,7 @@ async def mailtm_delete_account(
         return False, "限流重试耗尽"
     except Exception as e:
         log.exception("[MAILTM] 远端删除异常", e)
-        return False, f"异常: {e}"
+        return False, f"异常: {type(e).__name__}: {e}"
 
 
 async def create_mailtm_inbox(

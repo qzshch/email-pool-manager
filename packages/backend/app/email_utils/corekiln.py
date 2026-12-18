@@ -40,7 +40,7 @@ async def corekiln_register_address(
             return False, "Worker token 无效"
         return False, f"HTTP {resp.status_code}"
     except Exception as e:
-        return False, f"异常: {e}"
+        return False, f"异常: {type(e).__name__}: {e}"
 
 
 async def corekiln_list_messages(
@@ -65,7 +65,7 @@ async def corekiln_list_messages(
             return False, None, "Worker token 无效"
         return False, None, f"HTTP {resp.status_code}"
     except Exception as e:
-        return False, None, f"异常: {e}"
+        return False, None, f"异常: {type(e).__name__}: {e}"
 
 
 async def corekiln_get_message(
@@ -87,4 +87,4 @@ async def corekiln_get_message(
             return False, None, "Worker token 无效"
         return False, None, f"HTTP {resp.status_code}"
     except Exception as e:
-        return False, None, f"异常: {e}"
+        return False, None, f"异常: {type(e).__name__}: {e}"

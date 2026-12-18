@@ -8,7 +8,7 @@
 import asyncio
 import random
 import string
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import func
@@ -30,7 +30,7 @@ VALID_PROVIDERS = ("mail_tm", "tempmail_lol", "imap", "corekiln")
 MAX_BATCH_CREATE = 50
 MAX_REPLENISH_PER_CYCLE = 10
 
-_task_state = {"running": False, "kind": "", "done": 0, "total": 0, "success": 0, "fail": 0}
+_task_state = {"running": False, "kind": "", "done": 0, "total": 0, "success": 0, "fail": 0, "unverified": 0}
 _scheduler_task: Optional[asyncio.Task] = None
 # 全局建号串行锁：mail.tm 创建接口有节流，平台任务与池任务不能并发建号
 _create_lock = asyncio.Lock()
@@ -260,40 +260,55 @@ async def batch_create(provider: str, count: int, purpose: str = "", domain: str
 
 
 async def _check_item(provider: str, address: str, password: str, token: str,
-                      imap_host: str, imap_port: int, cfg: dict) -> tuple[bool, str, Optional[str], Optional[datetime]]:
+                      imap_host: str, imap_port: int, cfg: dict) -> tuple[bool, str, Optional[str], Optional[datetime], bool]:
+    """返回 (alive, detail, new_token, last_message_at, transport_error)。
+
+    transport_error=True 表示本次探活因网络/服务异常未拿到有效结论，调用方不得判死。
+    """
     if provider == "mail_tm":
         ok, detail, new_token = await check_mailtm_alive(
             cfg.get("mailtm_base_url", MAILTM_DEFAULT_BASE_URL), address, password
         )
-        return ok, detail, new_token, None
+        return ok, detail, new_token, None, detail.startswith("网络异常")
     if provider == "tempmail_lol":
         ok, detail, new_token = await check_tempmail_alive(
             cfg.get("tempmail_base_url", TEMPMAIL_DEFAULT_BASE_URL), token
         )
-        return ok, detail, new_token, None
+        return ok, detail, new_token, None, detail.startswith("异常:")
     if provider == "imap":
         ok, detail, new_token = check_imap_alive(imap_host, imap_port or 993, address, password)
-        return ok, detail, new_token, None
+        return ok, detail, new_token, None, False
     if provider == "corekiln":
         entry = corekiln_entry_for_address(cfg, address)
         base_url, api_token = entry["base_url"], entry["api_token"]
         ok, items, detail = await corekiln_list_messages(base_url, api_token, address, limit=1)
+        if not ok and detail.startswith("异常:"):
+            # 网络/代理瞬断：稍等重试一次
+            await asyncio.sleep(1.0)
+            ok, items, detail = await corekiln_list_messages(base_url, api_token, address, limit=1)
         if ok:
             last_at = _parse_iso_utc(items[0].get("received_at")) if items else None
-            return True, "worker API 可达", None, last_at
-        return False, f"worker 不可达: {detail}", None, None
-    return False, f"未知 provider: {provider}", None, None
+            return True, "worker API 可达", None, last_at, False
+        # Worker/API 不可用（网络异常 / token 无效 / HTTP 错误）无法断言邮箱死活：不判死，等下次复检
+        return False, f"未判死: worker 不可达: {detail}", None, None, True
+    return False, f"未知 provider: {provider}", None, None, False
 
 
 def _update_check_result(item_id: int, alive: bool, detail: str, new_token: Optional[str],
                          last_message_at: Optional[datetime] = None,
-                         touch_last_message: bool = False) -> None:
+                         touch_last_message: bool = False,
+                         transport_error: bool = False) -> None:
     with db.get_session() as session:
         item = session.get(EmailPoolItem, item_id)
         if not item:
             return
-        item.status = "active" if alive else "dead"
         item.status_detail = (detail or "")[:250]
+        if transport_error and not alive:
+            # 本次未获得有效结论：保留原状态；不更新 last_checked_at（下次全量/到期复检仍会重试）
+            if new_token:
+                item.token = new_token
+            return
+        item.status = "active" if alive else "dead"
         item.last_checked_at = datetime.utcnow()
         if touch_last_message:
             item.last_message_at = last_message_at
@@ -310,46 +325,74 @@ async def check_single(item_id: int) -> dict:
         provider, address = item.provider, item.address
         password, token = item.password or "", item.token or ""
         imap_host, imap_port = item.imap_host or "", item.imap_port or 993
-    alive, detail, new_token, last_at = await _check_item(provider, address, password, token, imap_host, imap_port, cfg)
+    alive, detail, new_token, last_at, transport_error = await _check_item(
+        provider, address, password, token, imap_host, imap_port, cfg
+    )
     _update_check_result(item_id, alive, detail, new_token, last_at,
-                         touch_last_message=(alive and provider == "corekiln"))
-    log.info(f"[EMAILPOOL] 单条探活 {address}: {'存活' if alive else '死亡'} ({detail})")
-    return {"ok": True, "id": item_id, "alive": alive, "detail": detail}
+                         touch_last_message=(alive and provider == "corekiln"),
+                         transport_error=transport_error)
+    verdict = "存活" if alive else ("未判死（传输异常）" if transport_error else "死亡")
+    log.info(f"[EMAILPOOL] 单条探活 {address}: {verdict} ({detail})")
+    return {"ok": True, "id": item_id, "alive": alive, "detail": detail, "unverified": transport_error}
 
 
 async def check_all() -> dict:
     if _task_state["running"]:
         return {"ok": False, "message": "已有池任务在执行，请稍后再试"}
     cfg = get_config()
+    dead_days = max(0, int(cfg.get("email_pool_dead_recheck_days", 7) or 0))
+    cutoff = datetime.utcnow() - timedelta(days=dead_days) if dead_days > 0 else None
     with db.get_session() as session:
-        items = (
-            session.query(EmailPoolItem)
-            .filter(EmailPoolItem.status.in_(("active", "unknown")))
-            .all()
-        )
-        targets = [
-            (i.id, i.provider, i.address, i.password or "", i.token or "", i.imap_host or "", i.imap_port or 993)
-            for i in items
-        ]
+        # 每次全量探活：active/unknown 全查；dead 低频复检（超过 dead_days 天的才重查，0=不复检）
+        items = session.query(EmailPoolItem).all()
+        targets = []
+        dead_due = 0
+        dead_skipped = 0
+        for i in items:
+            if i.status == "dead":
+                if dead_days <= 0 or (i.last_checked_at and i.last_checked_at > cutoff):
+                    dead_skipped += 1
+                    continue
+                dead_due += 1
+            targets.append(
+                (i.id, i.provider, i.address, i.password or "", i.token or "", i.imap_host or "", i.imap_port or 993)
+            )
     total = len(targets)
-    _task_state.update(running=True, kind="check_all", done=0, total=total, success=0, fail=0)
-    log.info(f"[EMAILPOOL] 全量探活开始: {total} 条")
+    _task_state.update(running=True, kind="check_all", done=0, total=total, success=0, fail=0, unverified=0)
+    log.info(
+        f"[EMAILPOOL] 全量探活开始: {total} 条"
+        f"（含到期 dead 复检 {dead_due} 条，跳过未到期 dead {dead_skipped} 条，dead 复检周期 {dead_days} 天）"
+    )
     try:
         for item_id, provider, address, password, token, imap_host, imap_port in targets:
-            alive, detail, new_token, last_at = await _check_item(
+            alive, detail, new_token, last_at, transport_error = await _check_item(
                 provider, address, password, token, imap_host, imap_port, cfg
             )
             _update_check_result(item_id, alive, detail, new_token, last_at,
-                                 touch_last_message=(alive and provider == "corekiln"))
+                                 touch_last_message=(alive and provider == "corekiln"),
+                                 transport_error=transport_error)
             _task_state["done"] += 1
-            _task_state["success" if alive else "fail"] += 1
+            if transport_error:
+                _task_state["unverified"] += 1
+                log.warning(f"[EMAILPOOL] 探活未判死（保留原状态）: {address} ({detail})")
+            else:
+                _task_state["success" if alive else "fail"] += 1
         target = int(cfg.get("email_pool_target_size", 0) or 0)
         if target > 0:
             await _replenish_mailtm(cfg, target)
     finally:
         _task_state["running"] = False
-        log.info(f"[EMAILPOOL] 全量探活结束: 存活 {_task_state['success']}, 死亡 {_task_state['fail']}")
-    return {"ok": True, "message": f"探活完成: 存活 {_task_state['success']}, 死亡 {_task_state['fail']}"}
+        log.info(
+            f"[EMAILPOOL] 全量探活结束: 存活 {_task_state['success']}, 死亡 {_task_state['fail']}, "
+            f"未判死 {_task_state['unverified']}"
+        )
+    return {
+        "ok": True,
+        "message": (
+            f"探活完成: 存活 {_task_state['success']}, 死亡 {_task_state['fail']}, "
+            f"未判死 {_task_state['unverified']}"
+        ),
+    }
 
 
 async def _replenish_mailtm(cfg: dict, target: int) -> None:

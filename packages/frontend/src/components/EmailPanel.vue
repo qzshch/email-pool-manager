@@ -111,6 +111,9 @@
         <span>目标存活</span>
         <el-input-number v-model="poolCfg.targetSize" :min="0" :max="200" size="small" class="!w-24" controls-position="right" />
         <span>(0=关)</span>
+        <span>死亡复检</span>
+        <el-input-number v-model="poolCfg.deadRecheckDays" :min="0" :max="365" size="small" class="!w-24" controls-position="right" />
+        <span>天(0=不复检)</span>
         <el-checkbox v-model="poolCfg.autoCapture" size="small">注册邮箱自动入池</el-checkbox>
         <button
           class="ml-auto px-2.5 py-1 rounded border border-slate-600/80 text-slate-300 hover:text-white hover:bg-slate-800 text-[11px]"
@@ -355,6 +358,7 @@ const createDomain = ref('')
 const poolCfg = reactive({
   checkIntervalHours: 24,
   targetSize: 0,
+  deadRecheckDays: 7,
   autoCapture: true,
   legacyBaseUrl: '',
   legacyApiToken: '',
@@ -527,6 +531,7 @@ async function onCheckOne(row: any) {
   try {
     const { data } = await emailApi.check(row.id)
     if (data.alive) ElMessage.success(`${row.address} 存活`)
+    else if (data.unverified) ElMessage.warning(`${row.address} 未判死（网络/服务异常，保留原状态）: ${data.detail}`)
     else ElMessage.warning(`${row.address} 已死亡: ${data.detail}`)
     fetchEmails()
     fetchStats()
@@ -594,6 +599,7 @@ async function loadPoolCfg() {
     const { data } = await configApi.get()
     poolCfg.checkIntervalHours = data.email_pool_check_interval_hours ?? 24
     poolCfg.targetSize = data.email_pool_target_size ?? 0
+    poolCfg.deadRecheckDays = data.email_pool_dead_recheck_days ?? 7
     poolCfg.autoCapture = data.email_pool_auto_capture !== false
     poolCfg.legacyBaseUrl = data.corekiln_base_url || ''
     poolCfg.legacyApiToken = data.corekiln_api_token || ''
@@ -627,6 +633,7 @@ async function savePoolCfg() {
       ...data,
       email_pool_check_interval_hours: poolCfg.checkIntervalHours,
       email_pool_target_size: poolCfg.targetSize,
+      email_pool_dead_recheck_days: poolCfg.deadRecheckDays,
       email_pool_auto_capture: poolCfg.autoCapture,
       corekiln_base_url: poolCfg.legacyBaseUrl || null,
       corekiln_api_token: poolCfg.legacyApiToken || null,
