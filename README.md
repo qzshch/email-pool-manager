@@ -11,7 +11,7 @@
 ### 邮箱池管理（本项目新增的重点）
 
 - **平台化批量注册**：左侧平台列表新增 `Mail.tm` / `Tempmail.lol` / `Corekiln`（自有域名 catch-all）三个平台，复用标准任务控件（数量/间隔/并发/启停/成功失败统计），`count=0` 无限创建；任务创建的邮箱自动入池
-- **自有域名收信（Corekiln）**：仓库 `cf-worker/` 提供 Cloudflare Email Worker（Email Routing catch-all → D1 存信 → Bearer API），池服务可作为 `corekiln` provider 建址、探活、在线查看邮件；域名与第三方无关，不会因临时邮箱域名轮换失效；支持多个自有域名（`corekiln_domains`）
+- **自有域名收信（Corekiln）**：仓库 `cf-worker/` 提供 Cloudflare Email Worker（Email Routing catch-all → D1 存信 → Bearer API），池服务可作为 `corekiln` provider 建址、探活、在线查看邮件；域名与第三方无关，不会因临时邮箱域名轮换失效；支持多个自有域名（`corekiln_domains`）；**邮件内容解码**：读取时解码 MIME 编码主题（RFC 2047 `decodeWords`），HTML-only 邮件用 `html-to-text` 转纯文本作为预览/正文
 - **实时更新（WebSocket）**：新邮件到达时 Worker 通过 Durable Object（`/v1/events`）推给后端常驻 WebSocket，再经面板 `/api/ws/emails` 实时更新「最后一封邮件时间」与任务进度，**前端不轮询**（详见 `cf-worker/README.md`）
 - **收藏/置顶**：邮箱可收藏（`pinned`），列表置顶优先；面板顶部展示独立的收藏邮箱卡片（状态、最后邮件时间、查看邮件/探活）
 - **批量自动注册**：mail.tm（内置 ~6s/个 节流与 429 退避）、Tempmail.lol 一键批量建号；IMAP 邮箱（QQ/Outlook 等）手动导入纳管

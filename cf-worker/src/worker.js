@@ -1,4 +1,20 @@
-import PostalMime from "postal-mime";
+import { compile } from "html-to-text";
+import PostalMime, { decodeWords } from "postal-mime";
+
+const PREVIEW_LENGTH = 500;
+const PREVIEW_HTML_LIMIT = 65_536;
+
+const htmlToText = compile({
+  wordwrap: false,
+  selectors: [
+    { selector: "a", options: { ignoreHref: true } },
+    { selector: "img", format: "skip" },
+  ],
+});
+
+function readableText(text, html) {
+  return text?.trim() || !html ? text : htmlToText(html);
+}
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -104,7 +120,7 @@ export default {
       type: "mail",
       address: to,
       sender: from,
-      subject,
+      subject: decodeWords(subject || ""),
       received_at: receivedAt,
     });
   },
@@ -118,32 +134,6 @@ export default {
 
     if (!authorized(request, env)) {
       return json({ ok: false, error: "unauthorized" }, 401);
-    }
-
-    // POST /v1/addresses  {address}
-    if (request.method === "POST" && path === "/v1/addresses") {
-      let body = {};
-      try {
-        body = await request.json();
-      } catch {}
-      const address = String(body.address || "").toLowerCase().trim();
-      if (!address || !address.includes("@")) {
-        return json({ ok: false, error: "invalid address" }, 400);
-      }
-      await env.DB.prepare(
-        "INSERT INTO addresses (address, created_at) VALUES (?, ?) ON CONFLICT(address) DO NOTHING"
-      )
-        .bind(address, new Date().toISOString())
-        .run();
-      return json({ ok: true, address });
-    }
-
-    // GET /v1/addresses
-    if (request.method === "GET" && path === "/v1/addresses") {
-      const { results } = await env.DB.prepare(
-        "SELECT address, created_at FROM addresses ORDER BY created_at DESC LIMIT 1000"
-      ).all();
-      return json({ ok: true, items: results || [] });
     }
 
     // GET /v1/events（WebSocket）→ Durable Object；后端邮箱池服务保持一条长连接接收新邮件事件
@@ -179,19 +169,54 @@ export default {
       return json({ ok: true, sent: payload, do_status: res.status });
     }
 
+    // POST /v1/addresses  {address}
+    if (request.method === "POST" && path === "/v1/addresses") {
+      let body = {};
+      try {
+        body = await request.json();
+      } catch {}
+      const address = String(body.address || "").toLowerCase().trim();
+      if (!address || !address.includes("@")) {
+        return json({ ok: false, error: "invalid address" }, 400);
+      }
+      await env.DB.prepare(
+        "INSERT INTO addresses (address, created_at) VALUES (?, ?) ON CONFLICT(address) DO NOTHING"
+      )
+        .bind(address, new Date().toISOString())
+        .run();
+      return json({ ok: true, address });
+    }
+
+    // GET /v1/addresses
+    if (request.method === "GET" && path === "/v1/addresses") {
+      const { results } = await env.DB.prepare(
+        "SELECT address, created_at FROM addresses ORDER BY created_at DESC LIMIT 1000"
+      ).all();
+      return json({ ok: true, items: results || [] });
+    }
+
     // GET /v1/messages?address=...&limit=
     if (request.method === "GET" && path === "/v1/messages") {
       const address = (url.searchParams.get("address") || "").toLowerCase().trim();
       const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || "20", 10) || 20, 1), 100);
-      const columns =
-        "id, address, sender, subject, received_at, substr(coalesce(text,''), 1, 500) AS preview";
+      const columns = `
+        id, address, sender, subject, received_at,
+        substr(coalesce(text, ''), 1, ${PREVIEW_LENGTH}) AS preview,
+        CASE WHEN trim(coalesce(text, ''), char(9, 10, 13, 32)) = ''
+          THEN substr(html, 1, ${PREVIEW_HTML_LIMIT})
+        END AS preview_html`;
       const stmt = address
         ? env.DB.prepare(
             `SELECT ${columns} FROM messages WHERE address = ? ORDER BY id DESC LIMIT ?`
           ).bind(address, limit)
         : env.DB.prepare(`SELECT ${columns} FROM messages ORDER BY id DESC LIMIT ?`).bind(limit);
       const { results } = await stmt.all();
-      return json({ ok: true, items: results || [] });
+      const items = (results || []).map(({ preview_html, ...message }) => ({
+        ...message,
+        subject: decodeWords(message.subject || ""),
+        preview: readableText(message.preview, preview_html).slice(0, PREVIEW_LENGTH),
+      }));
+      return json({ ok: true, items });
     }
 
     const byId = path.match(/^\/v1\/messages\/(\d+)$/);
@@ -200,7 +225,14 @@ export default {
         .bind(Number(byId[1]))
         .first();
       if (!row) return json({ ok: false, error: "not found" }, 404);
-      return json({ ok: true, item: row });
+      return json({
+        ok: true,
+        item: {
+          ...row,
+          subject: decodeWords(row.subject || ""),
+          text: readableText(row.text, row.html),
+        },
+      });
     }
 
     if (byId && request.method === "DELETE") {

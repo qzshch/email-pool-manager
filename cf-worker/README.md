@@ -3,11 +3,13 @@
 corekiln.com 收信基础设施：Email Routing catch-all → 本 Worker → 解析 MIME 存 D1 → Bearer API 读取。
 email-pool-manager 的 `corekiln` provider 通过该 API 建地址、查信、取验证码。
 
+> 依赖：`postal-mime`（MIME 解析 + `decodeWords`）与 `html-to-text`（HTML-only 邮件转纯文本预览）。
+
 ## 部署（zone 已迁移到 Cloudflare 后）
 
 ```bash
 cd cf-worker
-npm install                      # postal-mime
+npm install                      # postal-mime + html-to-text
 npx wrangler login               # 或 CLOUDFLARE_API_TOKEN 环境变量
 npx wrangler d1 create email-pool          # 记下 database_id 回填 wrangler.toml
 npx wrangler d1 execute email-pool --remote --file schema.sql
@@ -39,6 +41,12 @@ Dashboard → Email → Email Routing → Enable（自动写入 MX 与 SPF）→
 | GET | `/v1/messages/{id}` | 邮件全文（text/html） |
 | DELETE | `/v1/messages/{id}` | 删除邮件 |
 
+## 邮件内容解码（读取时）
+
+- **MIME 主题解码**：`/v1/messages` 列表与 `/v1/messages/{id}` 返回时用 `postal-mime` 的 `decodeWords()` 解码 `subject`（如 `=?utf-8?b?...?=` → 中文）。
+- **HTML-only 邮件预览**：当 `text` 为空而 `html` 非空时，列表 SQL 额外取 `preview_html`（`html` 前 64KB），用 `html-to-text`（`wordwrap:false`、跳过图片、链接不附 URL）转纯文本作为 `preview`（截 500 字）；详情接口的 `text` 也做同样回退。
+- 解码在读取时动态进行，历史邮件无需迁移；D1 仍保留原始 `subject`/`html`。
+
 ## 实时事件（WebSocket → Durable Object）
 
 - Worker 导出 Durable Object `MailEvents`；`GET /v1/events`（Bearer 鉴权，WebSocket Upgrade）由后端邮箱池服务保持**一条**常驻连接。
@@ -46,3 +54,4 @@ Dashboard → Email → Email Routing → Enable（自动写入 MX 与 SPF）→
 - 断线重连后后端只做一次 `GET /v1/messages?limit=100` 补查，不做周期轮询。
 - 调试：`POST /v1/events/test`（Bearer 鉴权）可广播一条测试 mail 事件，如 `{"address":"a@corekiln.com","received_at":"2026-12-20T14:00:00Z"}`（仅写入事件，不改 D1）。
 - `wrangler.toml` 已包含 `MAIL_EVENTS` DO binding 与 `v1` migration（`new_sqlite_classes`）；`wrangler deploy` 即生效。`EMAIL_POOL_TOKEN` secret 需与后端 `corekiln_api_token` 一致。
+- ⚠️ 部署前先核对线上版本（`wrangler deployments list` / Cloudflare Dashboard 版本历史），确认不会覆盖只存在于线上或本地未提交的改动（2026-12-20 曾误覆盖 MIME 解码改动，已合并回本仓库）。
