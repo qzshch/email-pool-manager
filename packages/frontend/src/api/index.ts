@@ -115,6 +115,7 @@ export const emailApi = {
     status?: string
     search?: string
     domain?: string
+    pinned?: boolean
     page?: number
     page_size?: number
     include_secret?: boolean
@@ -133,7 +134,7 @@ export const emailApi = {
   taskStatus: () => api.get('/emails/task-status'),
   check: (id: number) => api.post('/emails/check', { id }, { timeout: 60000 }),
   checkAll: () => api.post('/emails/check-all', null, { timeout: 30000 }),
-  update: (id: number, data: Record<string, any>) => api.put(`/emails/${id}`, data),
+  update: (id: number, data: { purpose?: string; pinned?: boolean }) => api.put(`/emails/${id}`, data),
   messages: (id: number, limit = 20) =>
     api.get(`/emails/${id}/messages`, { params: { limit }, timeout: 30000 }),
   remove: (id: number, purgeRemote = false) =>
@@ -148,6 +149,17 @@ export function createLogWebSocket(onMessage: (data: any) => void): WebSocket {
     try {
       const data = JSON.parse(event.data)
       onMessage(data)
+    } catch {}
+  }
+  return ws
+}
+
+export function createEmailWebSocket(onMessage: (data: any) => void): WebSocket {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const ws = new WebSocket(`${protocol}//${window.location.host}/api/ws/emails`)
+  ws.onmessage = (event) => {
+    try {
+      onMessage(JSON.parse(event.data))
     } catch {}
   }
   return ws

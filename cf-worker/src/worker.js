@@ -19,6 +19,65 @@ function authorized(request, env) {
   return token === env.EMAIL_POOL_TOKEN;
 }
 
+async function notifyMail(env, payload) {
+  // 实时事件推送（Durable Object）失败不影响收信落库
+  try {
+    const id = env.MAIL_EVENTS.idFromName("email-pool");
+    const stub = env.MAIL_EVENTS.get(id);
+    await stub.fetch("https://mail-events/notify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (e) {
+    // ignore
+  }
+}
+
+// Durable Object：保存后端（邮箱池服务）的 WebSocket 长连接并转发新邮件事件
+export class MailEvents {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (request.headers.get("Upgrade") === "websocket") {
+      const pair = new WebSocketPair();
+      const client = pair[0];
+      const server = pair[1];
+      this.ctx.acceptWebSocket(server);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    if (request.method === "POST" && url.pathname === "/notify") {
+      let payload = "";
+      try {
+        payload = await request.text();
+      } catch {}
+      let delivered = 0;
+      if (payload) {
+        for (const ws of this.ctx.getWebSockets()) {
+          try {
+            ws.send(payload);
+            delivered += 1;
+          } catch (e) {
+            try {
+              ws.close(1011, "send failed");
+            } catch {}
+          }
+        }
+      }
+      return json({ ok: true, delivered });
+    }
+    return json({ ok: false, error: "not found" }, 404);
+  }
+
+  async webSocketMessage(ws, message) {}
+  async webSocketClose(ws, code, reason, wasClean) {}
+  async webSocketError(ws, error) {}
+}
+
 export default {
   // Email Routing catch-all -> this Worker
   async email(message, env, ctx) {
@@ -35,11 +94,19 @@ export default {
     } catch (e) {
       text = "[parse error] " + (e && e.message ? e.message : String(e));
     }
+    const receivedAt = new Date().toISOString();
     await env.DB.prepare(
       "INSERT INTO messages (address, sender, subject, text, html, received_at) VALUES (?, ?, ?, ?, ?, ?)"
     )
-      .bind(to, from, subject, text, html, new Date().toISOString())
+      .bind(to, from, subject, text, html, receivedAt)
       .run();
+    await notifyMail(env, {
+      type: "mail",
+      address: to,
+      sender: from,
+      subject,
+      received_at: receivedAt,
+    });
   },
 
   async fetch(request, env) {
@@ -77,6 +144,39 @@ export default {
         "SELECT address, created_at FROM addresses ORDER BY created_at DESC LIMIT 1000"
       ).all();
       return json({ ok: true, items: results || [] });
+    }
+
+    // GET /v1/events（WebSocket）→ Durable Object；后端邮箱池服务保持一条长连接接收新邮件事件
+    if (path === "/v1/events") {
+      if (request.headers.get("Upgrade") !== "websocket") {
+        return json({ ok: false, error: "websocket required" }, 426);
+      }
+      const id = env.MAIL_EVENTS.idFromName("email-pool");
+      return env.MAIL_EVENTS.get(id).fetch(request);
+    }
+
+    // POST /v1/events/test（鉴权后）调试：向事件通道广播一条 mail 事件
+    if (request.method === "POST" && path === "/v1/events/test") {
+      let body = {};
+      try {
+        body = await request.json();
+      } catch {}
+      const address = String(body.address || "").toLowerCase().trim();
+      if (!address) return json({ ok: false, error: "address required" }, 400);
+      const payload = {
+        type: "mail",
+        address,
+        sender: String(body.sender || "test@local"),
+        subject: String(body.subject || "test"),
+        received_at: String(body.received_at || new Date().toISOString()),
+      };
+      const id = env.MAIL_EVENTS.idFromName("email-pool");
+      const res = await env.MAIL_EVENTS.get(id).fetch("https://mail-events/notify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      return json({ ok: true, sent: payload, do_status: res.status });
     }
 
     // GET /v1/messages?address=...&limit=

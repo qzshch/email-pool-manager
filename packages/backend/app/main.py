@@ -11,6 +11,7 @@ from .database import db
 from .migration import check_and_migrate
 from . import engine  # 确保引擎被注册
 from . import email_pool
+from . import email_events
 from .log_manager import log_manager
 from .proxy_pool import proxy_pool
 from .platforms.registry import registry
@@ -48,8 +49,10 @@ async def lifespan(app: FastAPI):
     platform_names = [p["name"] for p in registry.list_platforms()]
     log_manager.info(f"已注册平台: {', '.join(platform_names)}")
     email_pool.start_pool_scheduler()
+    email_events.start()
     yield
     email_pool.stop_pool_scheduler()
+    await email_events.stop()
     for eng in registry.all_engines():
         if eng.running:
             await eng.stop()

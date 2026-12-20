@@ -8,6 +8,15 @@ binding = "DB"
 database_name = "email-pool"
 database_id = "REPLACE_WITH_D1_ID"
 
+# Durable Object：邮箱池实时事件通道（/v1/events → WSS → 后端）
+[[durable_objects.bindings]]
+name = "MAIL_EVENTS"
+class_name = "MailEvents"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MailEvents"]
+
 # 自定义域名路由（zone 迁移到 Cloudflare 后由部署脚本或 wrangler routes 添加）
 # [[routes]]
 # pattern = "email-api.corekiln.com/*"

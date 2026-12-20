@@ -38,3 +38,11 @@ Dashboard → Email → Email Routing → Enable（自动写入 MX 与 SPF）→
 | GET | `/v1/messages?address=a@corekiln.com&limit=20` | 按地址列最新邮件（含 500 字预览） |
 | GET | `/v1/messages/{id}` | 邮件全文（text/html） |
 | DELETE | `/v1/messages/{id}` | 删除邮件 |
+
+## 实时事件（WebSocket → Durable Object）
+
+- Worker 导出 Durable Object `MailEvents`；`GET /v1/events`（Bearer 鉴权，WebSocket Upgrade）由后端邮箱池服务保持**一条**常驻连接。
+- 新邮件落 D1 后，`notifyMail()` 把 `{type:"mail", address, sender, subject, received_at}` 推给 DO，DO 广播给已连接后端；后端更新 `last_message_at` 并经 `/api/ws/emails` 推给浏览器（前端无轮询）。
+- 断线重连后后端只做一次 `GET /v1/messages?limit=100` 补查，不做周期轮询。
+- 调试：`POST /v1/events/test`（Bearer 鉴权）可广播一条测试 mail 事件，如 `{"address":"a@corekiln.com","received_at":"2026-12-20T14:00:00Z"}`（仅写入事件，不改 D1）。
+- `wrangler.toml` 已包含 `MAIL_EVENTS` DO binding 与 `v1` migration（`new_sqlite_classes`）；`wrangler deploy` 即生效。`EMAIL_POOL_TOKEN` secret 需与后端 `corekiln_api_token` 一致。

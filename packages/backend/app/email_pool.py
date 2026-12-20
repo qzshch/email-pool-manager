@@ -23,6 +23,7 @@ from .email_utils.mailtm import (
 )
 from .email_utils.pool_health import check_imap_alive, check_mailtm_alive, check_tempmail_alive
 from .email_utils.tempmail import create_tempmail_inbox
+from .email_hub import hub
 from .log_manager import log_manager as log
 
 TEMPMAIL_DEFAULT_BASE_URL = "https://api.tempmail.lol/v2"
@@ -51,6 +52,11 @@ def _parse_iso_utc(value) -> Optional[datetime]:
 
 def get_task_status() -> dict:
     return dict(_task_state)
+
+
+def _push_task() -> None:
+    """把当前任务进度推给已连接的面板（WebSocket）。"""
+    hub.push({"type": "task", "task": dict(_task_state)})
 
 
 def provider_counts() -> dict[str, int]:
@@ -243,6 +249,7 @@ async def batch_create(provider: str, count: int, purpose: str = "", domain: str
     if _task_state["running"]:
         return {"ok": False, "message": "已有池任务在执行，请稍后再试"}
     _task_state.update(running=True, kind="batch_create", done=0, total=count, success=0, fail=0)
+    _push_task()
     log.info(f"[EMAILPOOL] 批量创建开始: provider={provider} count={count}" + (f" domain={domain}" if domain else ""))
     try:
         for i in range(count):
@@ -253,8 +260,11 @@ async def batch_create(provider: str, count: int, purpose: str = "", domain: str
             else:
                 _task_state["fail"] += 1
             _task_state["done"] += 1
+            _push_task()
     finally:
         _task_state["running"] = False
+        _push_task()
+        hub.push({"type": "refresh"})
         log.info(f"[EMAILPOOL] 批量创建结束: 成功 {_task_state['success']}, 失败 {_task_state['fail']}")
     return {"ok": True, "message": f"批量创建完成: 成功 {_task_state['success']}, 失败 {_task_state['fail']}"}
 
@@ -333,6 +343,7 @@ async def check_single(item_id: int) -> dict:
                          transport_error=transport_error)
     verdict = "存活" if alive else ("未判死（传输异常）" if transport_error else "死亡")
     log.info(f"[EMAILPOOL] 单条探活 {address}: {verdict} ({detail})")
+    hub.push({"type": "refresh"})
     return {"ok": True, "id": item_id, "alive": alive, "detail": detail, "unverified": transport_error}
 
 
@@ -359,6 +370,7 @@ async def check_all() -> dict:
             )
     total = len(targets)
     _task_state.update(running=True, kind="check_all", done=0, total=total, success=0, fail=0, unverified=0)
+    _push_task()
     log.info(
         f"[EMAILPOOL] 全量探活开始: {total} 条"
         f"（含到期 dead 复检 {dead_due} 条，跳过未到期 dead {dead_skipped} 条，dead 复检周期 {dead_days} 天）"
@@ -377,11 +389,14 @@ async def check_all() -> dict:
                 log.warning(f"[EMAILPOOL] 探活未判死（保留原状态）: {address} ({detail})")
             else:
                 _task_state["success" if alive else "fail"] += 1
+            _push_task()
         target = int(cfg.get("email_pool_target_size", 0) or 0)
         if target > 0:
             await _replenish_mailtm(cfg, target)
     finally:
         _task_state["running"] = False
+        _push_task()
+        hub.push({"type": "refresh"})
         log.info(
             f"[EMAILPOOL] 全量探活结束: 存活 {_task_state['success']}, 死亡 {_task_state['fail']}, "
             f"未判死 {_task_state['unverified']}"

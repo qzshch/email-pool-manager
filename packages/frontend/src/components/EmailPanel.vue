@@ -10,6 +10,13 @@
         <span class="ml-auto text-[10px] text-slate-500">
           mail.tm {{ stats.by_provider?.mail_tm || 0 }} · tempmail {{ stats.by_provider?.tempmail_lol || 0 }} · 自有域名 {{ stats.by_provider?.corekiln || 0 }} · imap {{ stats.by_provider?.imap || 0 }}
         </span>
+        <span
+          class="text-[10px]"
+          :class="wsConnected ? 'text-emerald-500' : 'text-slate-600'"
+          :title="wsConnected ? 'WebSocket 实时推送已连接' : '实时连接断开，重连中…'"
+        >
+          ● 实时
+        </span>
         <button
           class="text-slate-400 hover:text-indigo-400"
           title="刷新统计"
@@ -17,6 +24,61 @@
         >
           <el-icon><Refresh /></el-icon>
         </button>
+      </div>
+    </div>
+
+    <!-- 收藏邮箱卡片（置顶） -->
+    <div v-if="pinnedItems.length" class="px-4 pb-2 shrink-0">
+      <div class="flex items-center gap-1.5 mb-1.5 text-[11px] text-amber-300/90">
+        <el-icon><StarFilled /></el-icon>
+        <span class="font-medium">收藏邮箱</span>
+        <span class="text-slate-500">{{ pinnedItems.length }}</span>
+      </div>
+      <div class="flex gap-2 overflow-x-auto pb-1">
+        <div
+          v-for="p in pinnedItems"
+          :key="p.id"
+          class="min-w-[240px] flex-1 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-xs text-slate-100 truncate" :title="p.address">{{ p.address }}</div>
+              <div class="text-[10px] text-slate-500 mt-0.5 truncate">
+                <span :class="statusClass(p.status)">{{ statusLabel(p.status) }}</span>
+                <template v-if="p.purpose"> · {{ p.purpose }}</template>
+              </div>
+            </div>
+            <button
+              class="shrink-0 p-1 rounded text-amber-400 hover:text-amber-300 hover:bg-amber-500/10"
+              title="取消收藏"
+              @click="onTogglePin(p)"
+            >
+              <el-icon><StarFilled /></el-icon>
+            </button>
+          </div>
+          <div
+            class="text-[10px] text-slate-400 mt-1.5"
+            :title="p.last_message_at ? fullTime(p.last_message_at) : ''"
+          >
+            {{ p.provider === 'corekiln' ? (p.last_message_at ? `最后一封 ${shortTime(p.last_message_at)}` : '没有任何邮件') : (p.status_detail || '-') }}
+          </div>
+          <div class="flex items-center gap-1.5 mt-1.5">
+            <button
+              v-if="p.provider === 'corekiln'"
+              class="px-2 py-0.5 rounded border border-slate-600/80 text-slate-300 hover:text-white hover:bg-slate-800 text-[10px]"
+              @click="openMessages(p)"
+            >
+              查看邮件
+            </button>
+            <button
+              class="px-2 py-0.5 rounded border border-slate-600/80 text-slate-300 hover:text-white hover:bg-slate-800 text-[10px] disabled:opacity-40"
+              :disabled="checkingId === p.id"
+              @click="onCheckOne(p)"
+            >
+              探活
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -174,7 +236,10 @@
       >
         <el-table-column label="邮箱" min-width="200">
           <template #default="{ row }">
-            <div class="text-xs text-slate-200 truncate">{{ row.address }}</div>
+            <div class="flex items-center gap-1 text-xs text-slate-200">
+              <el-icon v-if="row.pinned" class="text-amber-400 shrink-0"><StarFilled /></el-icon>
+              <span class="truncate">{{ row.address }}</span>
+            </div>
             <div class="text-[10px] text-slate-500 truncate" :title="row.last_message_at ? fullTime(row.last_message_at) : ''">
               {{ row.status_detail || '-' }}<template v-if="lastMailLabel(row)"> · {{ lastMailLabel(row) }}</template>
             </div>
@@ -205,9 +270,17 @@
             <span class="text-[10px] text-slate-500">{{ shortTime(row.last_checked_at) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="130" fixed="right">
+        <el-table-column label="操作" width="160" fixed="right">
           <template #default="{ row }">
             <div class="flex items-center gap-1">
+              <el-tooltip :content="row.pinned ? '取消收藏' : '收藏（置顶卡片）'" placement="top">
+                <button
+                  class="p-1 rounded text-slate-400 hover:text-amber-400 hover:bg-slate-800"
+                  @click="onTogglePin(row)"
+                >
+                  <el-icon><StarFilled v-if="row.pinned" /><Star v-else /></el-icon>
+                </button>
+              </el-tooltip>
               <el-tooltip content="探活" placement="top">
                 <button
                   class="p-1 rounded text-slate-400 hover:text-indigo-400 hover:bg-slate-800 disabled:opacity-40"
@@ -331,13 +404,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, Delete, Edit, Message, Promotion, Refresh, Search } from '@element-plus/icons-vue'
-import { emailApi, configApi } from '../api'
+import { CircleCheck, Delete, Edit, Message, Promotion, Refresh, Search, Star, StarFilled } from '@element-plus/icons-vue'
+import { emailApi, configApi, createEmailWebSocket } from '../api'
 import { useAppStore } from '../stores/app'
 
 const store = useAppStore()
 
 const emails = ref<any[]>([])
+const pinnedItems = ref<any[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(50)
@@ -375,6 +449,7 @@ const allDomainOptions = computed(() => {
   return Array.from(set)
 })
 const savingCfg = ref(false)
+const wsConnected = ref(false)
 
 const checkingId = ref<number | null>(null)
 const importDialogVisible = ref(false)
@@ -469,6 +544,13 @@ async function fetchEmails() {
   }
 }
 
+async function fetchPinned() {
+  try {
+    const { data } = await emailApi.list({ pinned: true, page: 1, page_size: 200 })
+    pinnedItems.value = data.items || []
+  } catch {}
+}
+
 async function fetchStats() {
   try {
     const { data } = await emailApi.stats()
@@ -476,23 +558,40 @@ async function fetchStats() {
   } catch {}
 }
 
+function applyTaskStatus(t: any) {
+  if (!t) return
+  const wasRunning = taskRunning.value
+  taskStatus.value = { ...taskStatus.value, ...t }
+  if (wasRunning && t.running === false) {
+    ElMessage.success(`池任务完成: 成功 ${t.success}, 失败 ${t.fail}`)
+    scheduleRefresh()
+  }
+}
+
 async function fetchTaskStatus() {
   try {
     const { data } = await emailApi.taskStatus()
-    const wasRunning = taskRunning.value
-    taskStatus.value = data
-    if (wasRunning && data.running === false) {
-      ElMessage.success(`池任务完成: 成功 ${data.success}, 失败 ${data.fail}`)
-      refreshAll()
-    }
+    applyTaskStatus(data)
   } catch {}
 }
 
 function refreshAll() {
   fetchEmails()
+  fetchPinned()
   fetchStats()
   fetchTaskStatus()
   store.fetchPlatforms()
+}
+
+async function onTogglePin(row: any) {
+  const next = !row.pinned
+  try {
+    await emailApi.update(row.id, { pinned: next })
+    ElMessage.success(next ? '已收藏，置顶卡片已更新' : '已取消收藏')
+    refreshAll()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '操作失败')
+  }
 }
 
 async function onBatchCreate() {
@@ -534,6 +633,7 @@ async function onCheckOne(row: any) {
     else if (data.unverified) ElMessage.warning(`${row.address} 未判死（网络/服务异常，保留原状态）: ${data.detail}`)
     else ElMessage.warning(`${row.address} 已死亡: ${data.detail}`)
     fetchEmails()
+    fetchPinned()
     fetchStats()
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.detail || '探活失败')
@@ -684,14 +784,96 @@ watch([statusFilter, providerFilter, domainFilter], () => {
   fetchEmails()
 })
 
-let pollTimer: ReturnType<typeof setInterval>
+let refreshTimer: ReturnType<typeof setTimeout> | null = null
+function scheduleRefresh() {
+  if (refreshTimer) clearTimeout(refreshTimer)
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null
+    refreshAll()
+  }, 200)
+}
+
+function applyMailEvent(ev: any) {
+  const ts = ev?.last_message_at
+  if (!ts || !ev?.address) return
+  const apply = (rows: any[]) => {
+    for (const row of rows) {
+      if (row.address !== ev.address) continue
+      row.last_message_at = ts
+      if (ev.status) row.status = ev.status
+    }
+  }
+  apply(emails.value)
+  apply(pinnedItems.value)
+}
+
+function handleEmailWsMessage(msg: any) {
+  if (!msg || typeof msg !== 'object') return
+  if (msg.type === 'mail') applyMailEvent(msg)
+  else if (msg.type === 'task') applyTaskStatus(msg.task)
+  else if (msg.type === 'refresh') scheduleRefresh()
+}
+
+let emailWs: WebSocket | null = null
+let emailWsRetry: ReturnType<typeof setTimeout> | null = null
+let emailWsDelay = 1500
+let wsHasConnected = false
+let wsClosedByUs = false
+
+function connectEmailWs() {
+  if (emailWs && (emailWs.readyState === WebSocket.OPEN || emailWs.readyState === WebSocket.CONNECTING)) return
+  if (wsClosedByUs) return
+  try {
+    const ws = createEmailWebSocket(handleEmailWsMessage)
+    emailWs = ws
+    ws.onopen = () => {
+      wsConnected.value = true
+      emailWsDelay = 1500
+      // 断线重连后补一次刷新，确保不漏事件
+      if (wsHasConnected) scheduleRefresh()
+      wsHasConnected = true
+    }
+    ws.onclose = () => {
+      wsConnected.value = false
+      if (emailWs === ws) emailWs = null
+      if (wsClosedByUs) return
+      if (emailWsRetry) clearTimeout(emailWsRetry)
+      emailWsRetry = setTimeout(connectEmailWs, emailWsDelay)
+      emailWsDelay = Math.min(emailWsDelay * 2, 15000)
+    }
+    ws.onerror = () => {
+      try {
+        ws.close()
+      } catch {}
+    }
+  } catch {
+    if (emailWsRetry) clearTimeout(emailWsRetry)
+    emailWsRetry = setTimeout(connectEmailWs, emailWsDelay)
+    emailWsDelay = Math.min(emailWsDelay * 2, 15000)
+  }
+}
+
+function disconnectEmailWs() {
+  wsClosedByUs = true
+  if (emailWsRetry) {
+    clearTimeout(emailWsRetry)
+    emailWsRetry = null
+  }
+  if (emailWs) {
+    try {
+      emailWs.close()
+    } catch {}
+    emailWs = null
+  }
+}
+
 onMounted(() => {
   loadPoolCfg()
   refreshAll()
-  pollTimer = setInterval(() => {
-    fetchTaskStatus()
-    fetchStats()
-  }, 15000)
+  connectEmailWs()
 })
-onUnmounted(() => clearInterval(pollTimer))
+onUnmounted(() => {
+  if (refreshTimer) clearTimeout(refreshTimer)
+  disconnectEmailWs()
+})
 </script>

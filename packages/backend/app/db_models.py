@@ -174,6 +174,7 @@ class EmailPoolItem(Base):
     status = Column(String(16), default="active", index=True)  # active | dead | unknown
     status_detail = Column(String(256), default="")
     purpose = Column(String(128), default="")
+    pinned = Column(Boolean, default=False)  # 收藏/置顶
     last_checked_at = Column(DateTime, nullable=True)
     last_message_at = Column(DateTime, nullable=True)  # corekiln：最后一封邮件时间（UTC）
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -193,6 +194,7 @@ class EmailPoolItem(Base):
             "status": self.status,
             "status_detail": self.status_detail,
             "purpose": self.purpose,
+            "pinned": bool(self.pinned),
             "last_checked_at": _iso_utc(self.last_checked_at),
             "last_message_at": _iso_utc(self.last_message_at),
             "created_at": _iso_utc(self.created_at),

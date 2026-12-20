@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from .. import email_pool
 from ..database import EmailPoolItem, db
+from ..email_hub import hub
 
 router = APIRouter(prefix="/api/emails", tags=["emails"])
 
@@ -30,8 +31,9 @@ class CheckRequest(BaseModel):
     id: int
 
 
-class PurposeUpdate(BaseModel):
-    purpose: str
+class EmailUpdate(BaseModel):
+    purpose: Optional[str] = None
+    pinned: Optional[bool] = None
 
 
 @router.get("")
@@ -40,6 +42,7 @@ async def list_emails(
     status: str = "",
     search: str = "",
     domain: str = "",
+    pinned: bool = False,
     page: int = 1,
     page_size: int = 50,
     include_secret: bool = False,
@@ -56,9 +59,11 @@ async def list_emails(
             d = domain.strip().lower().lstrip("@")
             if d:
                 query = query.filter(EmailPoolItem.address.ilike(f"%@{d}"))
+        if pinned:
+            query = query.filter(EmailPoolItem.pinned.is_(True))
         total = query.count()
         items = (
-            query.order_by(EmailPoolItem.created_at.desc())
+            query.order_by(EmailPoolItem.pinned.desc(), EmailPoolItem.created_at.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
             .all()
@@ -102,6 +107,7 @@ async def import_email(data: EmailImport):
         session.add(item)
         session.flush()
         item_id = item.id
+    hub.push({"type": "refresh"})
     return {"ok": True, "id": item_id, "message": "已导入，建议立即探活"}
 
 
@@ -132,18 +138,24 @@ async def check_all():
 
 
 @router.put("/{item_id}")
-async def update_email(item_id: int, data: PurposeUpdate):
+async def update_email(item_id: int, data: EmailUpdate):
     with db.get_session() as session:
         item = session.get(EmailPoolItem, item_id)
         if not item:
             raise HTTPException(status_code=404, detail="邮箱不存在")
-        item.purpose = data.purpose
+        if data.purpose is not None:
+            item.purpose = data.purpose
+        if data.pinned is not None:
+            item.pinned = bool(data.pinned)
+    hub.push({"type": "refresh"})
     return {"ok": True, "message": "已更新"}
 
 
 @router.delete("/{item_id}")
 async def delete_email(item_id: int, purge_remote: bool = False):
-    return await email_pool.delete_item(item_id, purge_remote)
+    result = await email_pool.delete_item(item_id, purge_remote)
+    hub.push({"type": "refresh"})
+    return result
 
 
 @router.get("/{item_id}/messages")
