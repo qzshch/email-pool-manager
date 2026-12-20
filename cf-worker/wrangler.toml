@@ -2,11 +2,11 @@ name = "email-pool-worker"
 main = "src/worker.js"
 compatibility_date = "2026-11-01"
 
-# D1：部署前用 `npx wrangler d1 create email-pool` 创建并回填 database_id
+# D1：email-pool（database_id 已回填；换库时用 `npx wrangler d1 create email-pool` 后改这里）
 [[d1_databases]]
 binding = "DB"
 database_name = "email-pool"
-database_id = "REPLACE_WITH_D1_ID"
+database_id = "96cfb4cd-4dc6-4987-9c26-258006770c8e"
 
 # Durable Object：邮箱池实时事件通道（/v1/events → WSS → 后端）
 [[durable_objects.bindings]]

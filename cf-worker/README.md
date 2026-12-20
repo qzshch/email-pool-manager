@@ -11,7 +11,7 @@ email-pool-manager 的 `corekiln` provider 通过该 API 建地址、查信、�
 cd cf-worker
 npm install                      # postal-mime + html-to-text
 npx wrangler login               # 或 CLOUDFLARE_API_TOKEN 环境变量
-npx wrangler d1 create email-pool          # 记下 database_id 回填 wrangler.toml
+npx wrangler d1 create email-pool          # 首次/换库才需要；本仓库 wrangler.toml 已回填 database_id
 npx wrangler d1 execute email-pool --remote --file schema.sql
 npx wrangler secret put EMAIL_POOL_TOKEN   # 自定义一串强随机 token
 npx wrangler deploy

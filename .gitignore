@@ -12,3 +12,6 @@ packages/frontend/dist/
 
 # 部署配置（含内网代理拓扑，禁止入库）——NAS 部署用该文件经 ssh 管道单独维护
 deploy/config.json
+
+# Worker 本地测试临时目录
+cf-worker/_tmp-*/
